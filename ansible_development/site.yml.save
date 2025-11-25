@@ -1,0 +1,154 @@
+
+      args:
+    # Task 12: Build frontend application
+    - name: Build frontend application
+      shell: pnpm build
+      args:
+        chdir: "{{ frontend_dir }}"
+      become_user: "{{ ansible_user }}"
+      environment:
+        PATH: "/usr/bin:/usr/local/bin:{{ ansible_env.PATH }}"
+        NEXT_PUBLIC_API_URL: "https://{{ api_domain }}"
+
+    # Task 13: Start backend application with PM2
+    - name: Start application with PM2
+      shell: |
+        cd {{ app_dir }}
+        pm2 start dist/main.js --name {{ pm2_name }} --update-env || pm2 restart {{ pm2_name }} --update-env
+        pm2 save
+      become_user: "{{ ansible_user }}"
+      environment:
+        PATH: "/usr/bin:/usr/local/bin:{{ ansible_env.PATH }}"
+
+    - name: Setup PM2 startup script
+      shell: pm2 startup systemd -u {{ ansible_user }} --hp /home/{{ ansible_user }}
+      become_user: "{{ ansible_user }}"
+      register: pm2_startup
+      changed_when: false
+
+    - name: Enable PM2 on boot
+      shell: "{{ pm2_startup.stdout_lines[-1] }}"
+      when: pm2_startup.stdout_lines[-1] is defined
+
+    # Task 14: Generate backend Nginx configuration from template
+    - name: Generate backend Nginx configuration
+      template:
+        src: templates/nginx-api.conf.j2
+        dest: "/etc/nginx/sites-available/{{ nginx_config_name }}.conf"
+      notify: restart nginx
+
+    - name: Enable backend Nginx site
+      file:
+        src: "/etc/nginx/sites-available/{{ nginx_config_name }}.conf"
+        dest: "/etc/nginx/sites-enabled/{{ nginx_config_name }}.conf"
+        state: link
+
+    # Task 15: Generate frontend Nginx configuration from template
+    - name: Generate frontend Nginx configuration
+      template:
+        src: templates/nginx-frontend.conf.j2
+        dest: "/etc/nginx/sites-available/{{ frontend_nginx_config_name }}.conf"
+      notify: restart nginx
+
+    - name: Enable frontend Nginx site
+      file:
+        src: "/etc/nginx/sites-available/{{ frontend_nginx_config_name }}.conf"
+        dest: "/etc/nginx/sites-enabled/{{ frontend_nginx_config_name }}.conf"
+        state: link
+
+    # Task 16: Install Certbot
+    - name: Install Certbot
+      package:
+        name: certbot
+        state: present
+
+    - name: Install Certbot Nginx plugin
+      package:
+        name: python3-certbot-nginx
+        state: present
+
+    # Task 17: Generate SSL certificates
+    - name: Generate backend SSL certificate
+      command: >
+        certbot certonly
+        --nginx
+        --non-interactive
+        --agree-tos
+        --email your-email@example.com
+        -d {{ api_domain }}
+      args:
+        creates: "{{ ssl_cert_path }}"
+      register: backend_certbot_result
+
+    - name: Generate frontend SSL certificate
+      command: >
+        certbot certonly
+        --nginx
+        --non-interactive
+        --agree-tos
+        --email your-email@example.com
+        -d {{ domain }}
+      args:
+        creates: "{{ frontend_ssl_cert_path }}"
+      register: frontend_certbot_result
+
+    # Task 18: Update Nginx configs with SSL paths (if certs were just created)
+    - name: Regenerate backend Nginx config after SSL
+      template:
+        src: templates/nginx-api.conf.j2
+        dest: "/etc/nginx/sites-available/{{ nginx_config_name }}.conf"
+      when: backend_certbot_result.changed
+      notify: restart nginx
+
+    - name: Regenerate frontend Nginx config after SSL
+      template:
+        src: templates/nginx-frontend.conf.j2
+        dest: "/etc/nginx/sites-available/{{ frontend_nginx_config_name }}.conf"
+      when: frontend_certbot_result.changed
+      notify: restart nginx
+
+    # Task 19: Setup Certbot auto-renewal
+    - name: Setup Certbot renewal cronjob
+      cron:
+        name: "Certbot renewal"
+        minute: "0"
+        hour: "2"
+        job: "/usr/bin/certbot renew --quiet"
+        state: present
+
+    # Task 20: Install CloudWatch Agent (Ubuntu)
+    - name: Download CloudWatch Agent for Ubuntu
+      get_url:
+        url: https://s3.amazonaws.com/amazon-cloudwatch-agent/debian/amd64/latest/amazon-cloudwatch-agent.deb
+        dest: /tmp/amazon-cloudwatch-agent.deb
+
+    - name: Install CloudWatch Agent
+      apt:
+        deb: /tmp/amazon-cloudwatch-agent.deb
+        state: present
+
+    # Task 21: Generate CloudWatch configuration
+    - name: Generate CloudWatch Agent config
+      template:
+        src: templates/cloudwatch-config.json.j2
+        dest: /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+
+    # Task 22: Start CloudWatch Agent
+    - name: Start CloudWatch Agent
+      systemd:
+        name: amazon-cloudwatch-agent
+        enabled: yes
+        state: started
+
+    # Task 23: Clean up temporary deployment key
+    - name: Remove temporary deployment key
+      file:
+        path: /tmp/ansible-deploy-key
+        state: absent
+      when: vault_deployment_key is defined and vault_deployment_key != ''
+
+  handlers:
+    - name: restart nginx
+      systemd:
+        name: nginx
+        state: restarted

@@ -1,0 +1,40 @@
+{
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "{{ nginx_access_log }}",
+            "log_group_name": "{{ log_group_prefix }}/nginx-access",
+            "log_stream_name": "{instance_id}"
+          },
+          {
+            "file_path": "{{ nginx_error_log }}",
+            "log_group_name": "{{ log_group_prefix }}/nginx-error",
+            "log_stream_name": "{instance_id}"
+          },
+          {
+            "file_path": "/home/{{ ansible_user }}/.pm2/logs/{{ pm2_name }}-out.log",
+            "log_group_name": "{{ log_group_prefix }}/backend-stdout",
+            "log_stream_name": "{instance_id}"
+          },
+          {
+            "file_path": "/home/{{ ansible_user }}/.pm2/logs/{{ pm2_name }}-error.log",
+            "log_group_name": "{{ log_group_prefix }}/backend-stderr",
+            "log_stream_name": "{instance_id}"
+          },
+          {
+            "file_path": "{{ frontend_nginx_access_log }}",
+            "log_group_name": "{{ log_group_prefix }}/frontend-access",
+            "log_stream_name": "{instance_id}"
+          },
+          {
+            "file_path": "{{ frontend_nginx_error_log }}",
+            "log_group_name": "{{ log_group_prefix }}/frontend-error",
+            "log_stream_name": "{instance_id}"
+          }
+        ]
+      }
+    }
+  }
+}

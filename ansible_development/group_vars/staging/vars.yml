@@ -1,0 +1,40 @@
+# Environment name
+env_name: staging
+# Git repository and branch
+app_repo: git@github.com:hngprojects/open-school-portal-BE.git
+app_branch: staging
+# Application port
+app_port: 3001
+# Domain names
+domain: staging.borjigin.emerj.net
+api_domain: api.staging.borjigin.emerj.net
+# Application directory
+app_dir: /var/www/staging/backend
+# PM2 service name
+pm2_name: backend-staging
+# Nginx config name
+nginx_config_name: staging-api
+# Log paths
+nginx_access_log: /var/log/nginx/staging-api-access.log
+nginx_error_log: /var/log/nginx/staging-api-error.log
+# SSL paths (will be set after certbot runs)
+ssl_cert_path: /etc/letsencrypt/live/api.staging.borjigin.emerj.net/fullchain.pem
+ssl_key_path: /etc/letsencrypt/live/api.staging.borjigin.emerj.net/privkey.pem
+# Frontend repository and branch
+frontend_repo: git@github.com:hngprojects/open-school-portal-FE.git
+frontend_branch: staging
+# Frontend directory
+frontend_dir: /var/www/staging/frontend
+# Frontend Nginx config name
+frontend_nginx_config_name: staging-frontend
+# Frontend SSL paths
+frontend_ssl_cert_path: /etc/letsencrypt/live/staging.borjigin.emerj.net/fullchain.pem
+frontend_ssl_key_path: /etc/letsencrypt/live/staging.borjigin.emerj.net/privkey.pem
+# Frontend log paths
+frontend_nginx_access_log: /var/log/nginx/staging-frontend-access.log
+frontend_nginx_error_log: /var/log/nginx/staging-frontend-error.log
+# Database configuration
+db_name: school_staging
+db_user: school_user
+# CloudWatch log groups
+log_group_prefix: /ec2/staging/open-school-portal

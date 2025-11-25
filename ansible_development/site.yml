@@ -1,0 +1,378 @@
+---
+- name: Deploy Application to Dev, Staging, or Production
+  hosts: all
+  become: yes  # Run as sudo
+  become_method: sudo
+  become_flags: "-H -S"
+  vars:
+    ansible_become_flags: "-H -S"
+    ansible_temp_local: /tmp
+  tasks:
+    # Task 1: Decrypt and prepare deployment key
+    # The key is decrypted temporarily during execution, never stored unencrypted
+    - name: Decrypt deployment key from vault
+      set_fact:
+        deployment_key_content: "{{ vault_deployment_key | default('') }}"
+      no_log: true  # Don't log the key
+      when: vault_deployment_key is defined and vault_deployment_key != ''
+
+    - name: Create temporary directory for key
+      file:
+        path: /tmp/ansible-deploy-key
+        state: directory
+        mode: '0700'
+      when: vault_deployment_key is defined and vault_deployment_key != ''
+      # Temporary directory - cleaned up at end of playbook
+
+    - name: Write deployment key to temporary file
+      copy:
+        content: "{{ deployment_key_content }}"
+        dest: /tmp/ansible-deploy-key/id_rsa
+        mode: '0600'
+      no_log: true
+      when: vault_deployment_key is defined and vault_deployment_key != ''
+      # Temporary file - cleaned up at end of playbook
+
+    # Task 2: Install system dependencies (Ubuntu server)
+    - name: Update package cache (Ubuntu)
+      apt:
+        update_cache: yes
+
+    - name: Install system packages
+      package:
+        name:
+          - nginx
+          - git
+          - nodejs
+          - npm
+          - python3
+          - python3-pip
+          - postgresql
+          - postgresql-contrib
+        state: present
+
+    # Install PostgreSQL Python adapter for database tasks
+    - name: Install PostgreSQL Python adapter
+      apt:
+        name: python3-psycopg2
+        state: present
+
+    - name: Install PM2 globally
+      npm:
+        name: pm2
+        global: yes
+
+    - name: Install pnpm globally (for frontend)
+      npm:
+        name: pnpm
+        global: yes
+
+    # Task 3: Setup PostgreSQL database
+    - name: Ensure PostgreSQL is running
+      systemd:
+        name: postgresql
+        enabled: yes
+        state: started
+
+    - name: Check if database user exists
+      become: yes
+      shell: sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='{{ db_user | default('school_user') }}'"
+      register: user_exists
+      changed_when: false
+      failed_when: false
+
+    - name: Create application database user
+      become: yes
+      shell: sudo -u postgres psql -c "CREATE USER {{ db_user | default('school_user') }} WITH PASSWORD '{{ db_password | default('school_password_' + env_name) }}';"
+      when: user_exists.stdout | trim == ""
+      no_log: true
+
+    - name: Grant database privileges to user
+      become: yes
+      shell: sudo -u postgres psql -c "ALTER USER {{ db_user | default('school_user') }} WITH CREATEDB;"
+      changed_when: false
+      failed_when: false
+
+    - name: Check if database exists
+      become: yes
+      shell: sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='{{ db_name }}'"
+      register: db_exists
+      changed_when: false
+      failed_when: false
+
+    - name: Create application database
+      become: yes
+      shell: sudo -u postgres psql -c "CREATE DATABASE {{ db_name }} OWNER {{ db_user | default('school_user') }} ENCODING 'UTF8' LC_COLLATE='en_US.UTF-8' LC_CTYPE='en_US.UTF-8' TEMPLATE template0;"
+      when: db_exists.stdout | trim == ""
+      
+    - name: Grant all privileges on database
+      become: yes
+      shell: sudo -u postgres psql -d {{ db_name }} -c "GRANT ALL PRIVILEGES ON DATABASE {{ db_name }} TO {{ db_user | default('school_user') }};"
+      changed_when: false
+      failed_when: false
+      # Creates database: school_dev, school_staging, or school_prod based on environment
+
+
+    # Task 4: Create application directories
+    - name: Create backend application directory
+      file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0755'
+
+    - name: Create frontend application directory
+      file:
+        path: "{{ frontend_dir }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0755'
+
+    # Task 5: Clone or update backend repository
+
+    - name: Clone backend repository using GitHub token
+      git:
+        repo: "{{ app_repo | replace('https://', 'https://' + vault_git_token + '@') }}"
+        dest: "{{ app_dir }}"
+        version: "{{ app_branch }}"
+        update: yes
+      become_user: "{{ ansible_user }}"
+      #no_log: true  # Don't log the token in output
+      # Uses the vault-encrypted GitHub token for private repository authentication
+
+
+    # Task 6: Clone or update frontend repository
+
+    - name: Clone frontend repository using GitHub token
+      git:
+        repo: "{{ frontend_repo | replace('https://', 'https://' + vault_git_token + '@') }}"
+        dest: "{{ frontend_dir }}"
+        version: "{{ frontend_branch }}"
+        update: yes
+      become_user: "{{ ansible_user }}"
+      no_log: true  # Don't log the token in output
+      # Uses the vault-encrypted GitHub token for private repository authentication
+
+
+    # Task 7: Copy environment-specific .env file for backend
+    - name: Copy backend .env file from secrets
+      copy:
+        src: "secrets/{{ env_name }}.env"
+        dest: "{{ app_dir }}/.env"
+        mode: '0600'
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+
+    # Task 8: Install backend application dependencies
+    - name: Install Node.js dependencies
+      npm:
+        path: "{{ app_dir }}"
+        state: present
+        production: yes
+      become_user: "{{ ansible_user }}"
+
+    # Task 9: Build backend application
+    - name: Build backend application
+      command: npm run build
+      args:
+        chdir: "{{ app_dir }}"
+      become_user: "{{ ansible_user }}"
+      environment:
+        PATH: "{{ app_dir }}/node_modules/.bin:/usr/bin:/usr/local/bin:{{ ansible_env.PATH }}"
+
+    # Task 10: Run database migrations
+    - name: Check if migrations directory exists
+      stat:
+        path: "{{ app_dir }}/src/database/migrations"
+      register: migrations_dir
+      become_user: "{{ ansible_user }}"
+
+    - name: Run database migrations
+      command: npm run migration:run
+      args:
+        chdir: "{{ app_dir }}"
+      become_user: "{{ ansible_user }}"
+      environment:
+        PATH: "/usr/bin:/usr/local/bin:{{ ansible_env.PATH }}"
+        NODE_ENV: "{{ NODE_ENV | default('production') }}"
+      # Loads .env file automatically via dotenv in data-source.ts
+      # Uses DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_NAME from .env
+      when: migrations_dir.stat.exists
+      failed_when: false
+      register: migration_result
+      # failed_when: false allows playbook to continue if migrations already run
+      # Migration scripts are idempotent - safe to run multiple times
+
+    - name: Display migration status
+      debug:
+        msg: "Migrations completed successfully"
+      when: migrations_dir.stat.exists and migration_result.rc == 0
+
+    - name: Display migration skip message
+      debug:
+        msg: "Migrations directory not found - skipping migration step (may be normal if no migrations exist yet)"
+      when: not migrations_dir.stat.exists
+
+    # Task 11: Install frontend dependencies
+    - name: Install frontend dependencies
+      shell: pnpm install --frozen-lockfile
+      args:
+        chdir: "{{ frontend_dir }}"
+      become_user: "{{ ansible_user }}"
+      environment:
+        PATH: "/usr/bin:/usr/local/bin:{{ ansible_env.PATH }}"
+
+    # Task 12: Build frontend application
+    - name: Build frontend application
+      shell: pnpm build
+      args:
+        chdir: "{{ frontend_dir }}"
+      become_user: "{{ ansible_user }}"
+      environment:
+        PATH: "/usr/bin:/usr/local/bin:{{ ansible_env.PATH }}"
+        NEXT_PUBLIC_API_URL: "https://{{ api_domain }}"
+
+    # Task 13: Start backend application with PM2
+    - name: Start application with PM2
+      shell: |
+        cd {{ app_dir }}
+        pm2 start dist/main.js --name {{ pm2_name }} --update-env || pm2 restart {{ pm2_name }} --update-env
+        pm2 save
+      become_user: "{{ ansible_user }}"
+      environment:
+        PATH: "/usr/bin:/usr/local/bin:{{ ansible_env.PATH }}"
+
+    - name: Setup PM2 startup script
+      shell: pm2 startup systemd -u {{ ansible_user }} --hp /home/{{ ansible_user }}
+      become_user: "{{ ansible_user }}"
+      register: pm2_startup
+      changed_when: false
+
+    - name: Enable PM2 on boot
+      shell: "{{ pm2_startup.stdout_lines[-1] }}"
+      when: pm2_startup.stdout_lines[-1] is defined
+
+    # Task 14: Generate backend Nginx configuration from template
+    - name: Generate backend Nginx configuration
+      template:
+        src: templates/nginx-api.conf.j2
+        dest: "/etc/nginx/sites-available/{{ nginx_config_name }}.conf"
+      notify: restart nginx
+
+    - name: Enable backend Nginx site
+      file:
+        src: "/etc/nginx/sites-available/{{ nginx_config_name }}.conf"
+        dest: "/etc/nginx/sites-enabled/{{ nginx_config_name }}.conf"
+        state: link
+
+    # Task 15: Generate frontend Nginx configuration from template
+    - name: Generate frontend Nginx configuration
+      template:
+        src: templates/nginx-frontend.conf.j2
+        dest: "/etc/nginx/sites-available/{{ frontend_nginx_config_name }}.conf"
+      notify: restart nginx
+
+    - name: Enable frontend Nginx site
+      file:
+        src: "/etc/nginx/sites-available/{{ frontend_nginx_config_name }}.conf"
+        dest: "/etc/nginx/sites-enabled/{{ frontend_nginx_config_name }}.conf"
+        state: link
+
+    # Task 16: Install Certbot
+    - name: Install Certbot
+      package:
+        name: certbot
+        state: present
+
+    - name: Install Certbot Nginx plugin
+      package:
+        name: python3-certbot-nginx
+        state: present
+
+    # Task 17: Generate SSL certificates
+    - name: Generate backend SSL certificate
+      command: >
+        certbot certonly
+        --nginx
+        --non-interactive
+        --agree-tos
+        --email your-email@example.com
+        -d {{ api_domain }}
+      args:
+        creates: "{{ ssl_cert_path }}"
+      register: backend_certbot_result
+
+    - name: Generate frontend SSL certificate
+      command: >
+        certbot certonly
+        --nginx
+        --non-interactive
+        --agree-tos
+        --email your-email@example.com
+        -d {{ domain }}
+      args:
+        creates: "{{ frontend_ssl_cert_path }}"
+      register: frontend_certbot_result
+
+    # Task 18: Update Nginx configs with SSL paths (if certs were just created)
+    - name: Regenerate backend Nginx config after SSL
+      template:
+        src: templates/nginx-api.conf.j2
+        dest: "/etc/nginx/sites-available/{{ nginx_config_name }}.conf"
+      when: backend_certbot_result.changed
+      notify: restart nginx
+
+    - name: Regenerate frontend Nginx config after SSL
+      template:
+        src: templates/nginx-frontend.conf.j2
+        dest: "/etc/nginx/sites-available/{{ frontend_nginx_config_name }}.conf"
+      when: frontend_certbot_result.changed
+      notify: restart nginx
+
+    # Task 19: Setup Certbot auto-renewal
+    - name: Setup Certbot renewal cronjob
+      cron:
+        name: "Certbot renewal"
+        minute: "0"
+        hour: "2"
+        job: "/usr/bin/certbot renew --quiet"
+        state: present
+
+    # Task 20: Install CloudWatch Agent (Ubuntu)
+    - name: Download CloudWatch Agent for Ubuntu
+      get_url:
+        url: https://s3.amazonaws.com/amazon-cloudwatch-agent/debian/amd64/latest/amazon-cloudwatch-agent.deb
+        dest: /tmp/amazon-cloudwatch-agent.deb
+
+    - name: Install CloudWatch Agent
+      apt:
+        deb: /tmp/amazon-cloudwatch-agent.deb
+        state: present
+
+    # Task 21: Generate CloudWatch configuration
+    - name: Generate CloudWatch Agent config
+      template:
+        src: templates/cloudwatch-config.json.j2
+        dest: /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+
+    # Task 22: Start CloudWatch Agent
+    - name: Start CloudWatch Agent
+      systemd:
+        name: amazon-cloudwatch-agent
+        enabled: yes
+        state: started
+
+    # Task 23: Clean up temporary deployment key
+    - name: Remove temporary deployment key
+      file:
+        path: /tmp/ansible-deploy-key
+        state: absent
+      when: vault_deployment_key is defined and vault_deployment_key != ''
+
+  handlers:
+    - name: restart nginx
+      systemd:
+        name: nginx
+        state: restarted

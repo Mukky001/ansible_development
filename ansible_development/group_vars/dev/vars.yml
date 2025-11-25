@@ -1,0 +1,44 @@
+# Environment name
+env_name: dev
+# Git repository and branch
+app_repo: https://github.com/hngprojects/open-school-portal-BE.git
+app_branch: dev
+# Application port
+app_port: 3000
+# Domain names
+domain: dev.borjigin.emerj.net
+api_domain: api.dev.borjigin.emerj.net
+# Application directory
+app_dir: /var/www/dev/backend
+# PM2 service name
+pm2_name: backend-dev
+# Nginx config name
+nginx_config_name: dev-api
+# Log paths
+nginx_access_log: /var/log/nginx/dev-api-access.log
+nginx_error_log: /var/log/nginx/dev-api-error.log
+# SSL paths (will be set after certbot runs)
+ssl_cert_path: /etc/letsencrypt/live/api.dev.borjigin.emerj.net/fullchain.pem
+ssl_key_path: /etc/letsencrypt/live/api.dev.borjigin.emerj.net/privkey.pem
+# Frontend repository and branch
+frontend_repo: https://github.com/hngprojects/open-school-portal-FE.git
+frontend_branch: dev
+# Frontend directory
+frontend_dir: /var/www/dev/frontend
+# Frontend Nginx config name
+frontend_nginx_config_name: dev-frontend
+# Frontend SSL paths
+frontend_ssl_cert_path: /etc/letsencrypt/live/dev.borjigin.emerj.net/fullchain.pem
+frontend_ssl_key_path: /etc/letsencrypt/live/dev.borjigin.emerj.net/privkey.pem
+# Frontend log paths
+frontend_nginx_access_log: /var/log/nginx/dev-frontend-access.log
+frontend_nginx_error_log: /var/log/nginx/dev-frontend-error.log
+# Database configuration
+db_name: school_dev
+db_user: school_user
+# Optional: Set db_password here if you want Ansible to use a specific password
+# If not set, Ansible will use default: school_password_dev
+# IMPORTANT: Use the same password in secrets/dev.env DATABASE_URL
+# db_password: your_secure_password_here
+# CloudWatch log groups
+log_group_prefix: /ec2/dev/open-school-portal
